@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">作业哨兵</string>
+    <string name="widget_desc">显示最近一门未交作业的剩余时间，点一下立即刷新</string>
+    <string name="widget_label">作业倒计时</string>
+</resources>

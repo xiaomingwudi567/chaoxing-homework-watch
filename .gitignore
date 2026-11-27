@@ -1,0 +1,19 @@
+# 构建中间产物
+build/gen/
+build/obj/
+build/dex/
+build/apk/
+build/*.log
+build/sources.txt
+build/classes.txt
+
+# 签名与密钥，绝对不要提交
+build/keystore.jks
+*.jks
+*.keystore
+
+# 编辑器 / 系统垃圾
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

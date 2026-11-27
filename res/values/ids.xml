@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 用于标记控件已经挂过按压手感，避免重复绑定 -->
+    <item name="fx_bound" type="id" />
+    <!-- 记录按钮原始文案，用于临时显示忙碌/完成状态后还原 -->
+    <item name="fx_prev_text" type="id" />
+</resources>

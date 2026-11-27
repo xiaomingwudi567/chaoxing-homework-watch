@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 暖色主题（方案 C · 朝气） -->
+    <color name="bg_top">#FFF3E9</color>
+    <color name="bg_bottom">#FFF9F5</color>
+    <color name="ink">#4A2A18</color>
+    <color name="ink_soft">#8E6A55</color>
+    <color name="ink_mute">#A98470</color>
+    <color name="ink_faint">#B99A88</color>
+    <color name="accent">#FF7A45</color>
+    <color name="accent_deep">#D9501A</color>
+    <color name="accent_pink">#FF5E7E</color>
+    <color name="ring_track">#FFEDE0</color>
+    <color name="pill_bg">#FFE3CE</color>
+    <color name="pill_fg">#C2551F</color>
+    <color name="pill2_bg">#FFE0E6</color>
+    <color name="pill2_fg">#C2395B</color>
+    <color name="outline">#F3DCCB</color>
+    <color name="tag_bg">#FFEADC</color>
+    <color name="tag_fg">#D9501A</color>
+</resources>
