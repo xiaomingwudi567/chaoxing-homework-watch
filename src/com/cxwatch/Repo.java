@@ -219,8 +219,8 @@ public class Repo {
     }
 
 
-    /** 默认学校 id：只在本机数据里完全读不到 fid 时才用（兼容原作者所在单位） */
-    public static final String DEFAULT_FID = "5250";
+    /** 不再写死任何学校的 fid：读不到就留空，请求里也不带这个参数 */
+    public static final String DEFAULT_FID = "";
 
     /**
      * 取这门课所属的学校/单位 id。
@@ -356,7 +356,8 @@ public class Repo {
             }
 
             String u = "https://mobilelearn.chaoxing.com/v2/apis/active/student/activelist"
-                    + "?fid=" + fid + "&classId=" + classId + "&courseId=" + courseId;
+                    + (fid.isEmpty() ? "?" : "?fid=" + fid + "&")
+                    + "classId=" + classId + "&courseId=" + courseId;
 
             long t0 = System.currentTimeMillis();
             String raw = null;

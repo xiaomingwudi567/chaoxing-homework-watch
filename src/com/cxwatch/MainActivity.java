@@ -802,7 +802,7 @@ public class MainActivity extends Activity {
     /** 备用绑定：直接粘贴浏览器里的 Cookie 串 */
     private void showPasteDialog() {
         final EditText input = new EditText(this);
-        input.setHint("_uid=xxx; fid=5250; ...");
+        input.setHint("_uid=xxx; fid=xxx; ...");
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         input.setMinLines(4);
         input.setGravity(Gravity.TOP | Gravity.START);
