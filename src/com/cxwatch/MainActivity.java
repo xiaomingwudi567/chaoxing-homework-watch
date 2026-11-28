@@ -42,7 +42,7 @@ public class MainActivity extends Activity {
     private TextView pendingCount, statusLine;
     private LinearLayout listContainer;
     private ImageView qrView;
-    private Button btnRefresh, btnStart, btnBattery, btnRelogin, btnLogout, btnPaste;
+    private Button btnRefresh, btnStart, btnBattery, btnRelogin, btnLogout, btnPaste, btnCourses;
 
     private Handler ui = new Handler(Looper.getMainLooper());
     private Feedback fb;
@@ -58,6 +58,28 @@ public class MainActivity extends Activity {
         WatchService.createChannels(this);
         if (Repo.hasLogin(this)) WatchService.ensureRunning(this);
         refresh();
+        if (App.DIAG && getIntent() != null && getIntent().getBooleanExtra("diag", false)) {
+            ui.postDelayed(this::runDiag, 900);
+        }
+        if (App.DIAG && getIntent() != null && getIntent().getBooleanExtra("selectall", false)) {
+            ui.postDelayed(this::debugSelectAll, 600);
+        }
+        if (App.DIAG && getIntent() != null && getIntent().getBooleanExtra("clearselect", false)) {
+            ui.postDelayed(() -> {
+                Courses.saveSelected(this, new java.util.ArrayList<>());
+                refresh();
+            }, 500);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        // 只有点了「保存」（RESULT_OK）才同步；直接返回不抓取
+        if (req == 100 && res == RESULT_OK) {
+            refresh();
+            if (!Courses.selected(this).isEmpty()) doRefresh(btnRefresh);
+        }
     }
 
     @Override
@@ -93,10 +115,11 @@ public class MainActivity extends Activity {
         btnRelogin = (Button) findViewById(R.id.btn_relogin);
         btnLogout = (Button) findViewById(R.id.btn_logout);
         btnPaste = (Button) findViewById(R.id.btn_paste);
+        btnCourses = (Button) findViewById(R.id.btn_courses);
         toastBanner = (TextView) findViewById(R.id.toast_banner);
         fb = new Feedback(this, toastBanner);
         // 整个界面的可点控件都挂上按压手感（含之后动态加的卡片）
-        fb.attach(btnRefresh, btnStart, btnBattery, btnRelogin, btnLogout, btnPaste);
+        fb.attach(btnRefresh, btnStart, btnBattery, btnRelogin, btnLogout, btnPaste, btnCourses);
         fb.attachTree(findViewById(android.R.id.content));
 
         // 二维码图片动态插入到主卡下方（登录时才显示）
@@ -149,6 +172,179 @@ public class MainActivity extends Activity {
             fb.click(v);
             showPasteDialog();
         });
+        // 藏起来的诊断入口：长按底部状态行 3 秒
+        statusLine.setOnLongClickListener(v -> {
+            if (fb != null) {
+                fb.click(v);
+                fb.banner("正在导出抓取诊断…", false);
+            }
+            runDiag();
+            return true;
+        });
+
+        btnCourses.setOnClickListener(v -> {
+            fb.click(v);
+            startActivityForResult(new Intent(this, CoursePickerActivity.class), 100);
+        });
+    }
+
+    /** 测试用：拉全部课程并全选，然后跑一次诊断 */
+    private void debugSelectAll() {
+        new Thread(() -> {
+            try {
+                List<Courses.Course> got = Courses.fetchCourseList(this);
+                Courses.saveSelected(this, got);
+                Repo.diag("测试: 拉取课程列表 " + got.size() + " 门 → 已全选");
+            } catch (Throwable t) {
+                Repo.diag("测试: 拉取课程列表失败 " + t);
+            }
+            runDiag();
+        }).start();
+    }
+
+    // ---------- 抓取诊断 ----------
+
+    /**
+     * 跑一次带埋点的抓取：只看、不写缓存，用来定位“为什么少了一条”。
+     * 结果写进 App 外部私有目录的 txt，同时弹窗可复制。
+     */
+    private void runDiag() {
+        // 必须回到主线程操作 View（debugSelectAll 会从工作线程调用）
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            ui.post(this::runDiag);
+            return;
+        }
+        if (!Repo.hasLogin(this)) {
+            toastErr("还没绑定学习通，先扫码", statusLine);
+            return;
+        }
+        if (fb != null) fb.banner("正在跑一次带诊断的抓取…", false);
+
+        new Thread(() -> {
+            String body;
+            String crash = null;
+            try {
+                CookieJar.load(Repo.cookieHeader(this));
+                Repo.diagBegin();
+                StringBuilder sum = new StringBuilder();
+                try {
+                    Repo.FetchResult r = Repo.fetchSelected(this, true);
+                    sum.append("勾选课程 ").append(Courses.selected(this).size()).append(" 门\n")
+                       .append("活动流条目 ").append(r.actCount).append(" 条\n")
+                       .append("作业模块 成功 ").append(r.hwOk)
+                       .append(" / 失败 ").append(r.hwFail)
+                       .append(" / 跳过 ").append(r.hwSkipped).append(" 门\n");
+                    for (String e : r.errors) sum.append("  失败: ").append(e).append("\n");
+                    sum.append("合并后 ").append(r.items.size()).append(" 条（含已完成）\n");
+                    int pending = 0;
+                    for (Repo.Item it : r.items) {
+                        long nowS = System.currentTimeMillis() / 1000;
+                        if (!it.done && it.endTs > nowS) {
+                            pending++;
+                            if (pending <= 15) {
+                                sum.append("  · ").append(it.course).append(" / ").append(it.name)
+                                   .append("  截止=").append(new java.text.SimpleDateFormat(
+                                           "yyyy-MM-dd HH:mm", java.util.Locale.CHINA)
+                                           .format(new java.util.Date(it.endTs * 1000)))
+                                   .append("  来源=").append(it.src).append("\n");
+                            }
+                        }
+                    }
+                    sum.append("未交且未过期 ").append(pending).append(" 门\n");
+                } catch (Throwable t) {
+                    crash = "抓取抛异常: " + t;
+                }
+                body = Repo.diagEnd();
+                if (body == null || body.isEmpty()) body = "";
+                body = sum + "\n" + body;
+            } catch (Throwable t) {
+                body = "";
+                crash = "初始化异常: " + t;
+            }
+            final String log = header() + "\n" + body + (crash == null ? "" : ("\n" + crash));
+            final String path = writeDiagFile(log);
+            ui.post(() -> {
+                if (fb != null) fb.success(statusLine);
+                showDiagDialog(log, path);
+            });
+        }).start();
+    }
+
+    private String header() {
+        String ver = "?";
+        try {
+            ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception ignored) {
+        }
+        return "作业哨兵抓取诊断 v" + ver
+                + "\n时间 " + new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
+                        java.util.Locale.CHINA).format(new java.util.Date())
+                + "\n设备 " + Build.MANUFACTURER + " " + Build.MODEL
+                + " / Android " + Build.VERSION.RELEASE
+                + "\nUID " + Repo.prefs(this).getString(Repo.KEY_UID, "-")
+                + "  缓存中未交 " + Repo.pending(this).size() + " 门"
+                + "\n--------------------------------";
+    }
+
+    private String writeDiagFile(String text) {
+        try {
+            java.io.File dir = getExternalFilesDir(null);
+            if (dir == null) return "(无外部目录)";
+            if (!dir.exists()) dir.mkdirs();
+            String name = "抓取诊断-"
+                    + new java.text.SimpleDateFormat("MMdd-HHmmss", java.util.Locale.CHINA)
+                    .format(new java.util.Date()) + ".txt";
+            java.io.File f = new java.io.File(dir, name);
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(f);
+            fos.write(text.getBytes("UTF-8"));
+            fos.close();
+            pruneDiagFiles(dir);
+            return f.getAbsolutePath();
+        } catch (Throwable t) {
+            return "(写文件失败: " + t + ")";
+        }
+    }
+
+    /** 只保留最近 10 份、7 天内的诊断文件 */
+    private void pruneDiagFiles(java.io.File dir) {
+        try {
+            java.io.File[] all = dir.listFiles((d, name) -> name.startsWith("抓取诊断-")
+                    && name.endsWith(".txt"));
+            if (all == null) return;
+            java.util.Arrays.sort(all, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            long weekAgo = System.currentTimeMillis() - 7L * 24 * 3600 * 1000;
+            for (int i = 0; i < all.length; i++) {
+                if (i >= 10 || all[i].lastModified() < weekAgo) all[i].delete();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void showDiagDialog(String log, String path) {
+        TextView tv = new TextView(this);
+        tv.setTextSize(11);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(16), dp(12), dp(16), dp(12));
+        tv.setText(log + "\n\n保存于:\n" + path);
+
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(tv);
+
+        new AlertDialog.Builder(this)
+                .setTitle("抓取诊断")
+                .setView(sv)
+                .setPositiveButton("复制", (d, w) -> {
+                    try {
+                        android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                                getSystemService(CLIPBOARD_SERVICE);
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("诊断", log));
+                        toast("诊断内容已复制");
+                    } catch (Throwable t) {
+                        toastErr("复制失败", statusLine);
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
     }
 
     // ---------- 操作回执 ----------
@@ -258,6 +454,11 @@ public class MainActivity extends Activity {
             sb.append("\n").append(widgetDiag());
         } else {
             sb.append("绑定后哨兵会自己抓作业、自己提醒，清后台也不受影响。");
+        }
+        int nSel = Courses.selected(this).size();
+        if (logged) {
+            sb.append("\n正在盯 ").append(nSel).append(" 门课程");
+            if (nSel == 0) sb.append("（还没勾选，点下方「管理课程」）");
         }
         statusLine.setTextColor(0xFFB99A88);
         statusLine.setText(sb.toString());
@@ -565,7 +766,8 @@ public class MainActivity extends Activity {
 
             Repo.saveCookies(this, CookieJar.header(), uid);
 
-            List<Repo.Item> list = Repo.fetchAll(this);
+            Repo.FetchResult fr = Repo.fetchSelected(this, true);
+            List<Repo.Item> list = fr.loginExpired ? null : fr.items;
             if (list != null) {
                 Repo.saveItems(this, list);
                 final int pendingCount = Repo.pending(this).size();
@@ -662,14 +864,18 @@ public class MainActivity extends Activity {
             toastErr("先扫码绑定学习通", src);
             return;
         }
+        if (Courses.selected(this).isEmpty()) {
+            toastErr("先到「管理课程」勾选要盯的课", src);
+            return;
+        }
         setBusy(btnRefresh, "正在同步…");
-        if (fb != null) fb.banner("正在同步学习通作业…", false);
+        if (fb != null) fb.banner("正在同步勾选的课程…", false);
         CookieJar.load(Repo.cookieHeader(this));
         statusLine.setText("正在刷新…");
         new Thread(() -> {
             try {
-                List<Repo.Item> list = Repo.fetchAll(this);
-                if (list == null) {
+                Repo.FetchResult r = Repo.fetchSelected(this, true);
+                if (r.loginExpired) {
                     ui.post(() -> {
                         clearBusy(btnRefresh);
                         statusLine.setText("登录已过期，请重新扫码。");
@@ -678,14 +884,16 @@ public class MainActivity extends Activity {
                     });
                     return;
                 }
-                Repo.saveItems(this, list);
+                Repo.saveItems(this, r.items);
                 WatchService.checkAlerts(this);
                 final int n = Repo.pending(this).size();
+                final String tail = r.errors.isEmpty() ? ""
+                        : ("，" + r.errors.size() + " 门课抓取失败");
                 ui.post(() -> {
                     clearBusy(btnRefresh);
                     if (fb != null) {
-                        fb.success(src);
-                        fb.banner("同步完成，" + n + " 门待交", false);
+                        if (r.errors.isEmpty()) fb.success(src); else fb.error(src);
+                        fb.banner("同步完成，" + n + " 门待交" + tail, !r.errors.isEmpty());
                     }
                     WidgetProvider.refreshAll(this);
                     refresh();

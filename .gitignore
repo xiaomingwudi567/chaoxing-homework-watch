@@ -17,3 +17,6 @@ build/keystore.jks
 *.iml
 .DS_Store
 Thumbs.db
+
+# 本地构建输出
+dist/

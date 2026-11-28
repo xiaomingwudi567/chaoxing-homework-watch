@@ -31,11 +31,13 @@ public class WatchService extends Service {
     public static final int ID_WATCH = 1001;
 
     private static final long TICK_MS = 60 * 1000L;      // 每分钟刷新通知
-    private static final long FETCH_MS = 20 * 60 * 1000L; // 每 20 分钟抓一次
+    private static final long FETCH_MS = 20 * 60 * 1000L;   // 活动流：每 20 分钟
+    private static final long HW_MS = 2 * 60 * 60 * 1000L;  // 作业模块：每 2 小时
 
     private Handler handler;
     private Runnable ticker;
     private long lastFetch = 0;
+    private long lastHw = 0;
     private boolean fetching = false;
 
     public static void start(Context c) {
@@ -113,19 +115,23 @@ public class WatchService extends Service {
             long now = System.currentTimeMillis();
             if (!fetching && (lastFetch == 0 || now - lastFetch > FETCH_MS)) {
                 lastFetch = now;
-                if (Repo.hasLogin(this)) {
+                final boolean hwDue = (now - lastHw > HW_MS) || lastHw == 0;
+                if (hwDue) lastHw = now;
+                if (Repo.hasLogin(this) && !Courses.selected(this).isEmpty()
+                        && !Repo.diagActive()) {
                     fetching = true;
                     new Thread(new Runnable() {
                         public void run() {
                             try {
                                 CookieJar.load(Repo.cookieHeader(WatchService.this));
-                                List<Repo.Item> list = Repo.fetchAll(WatchService.this);
-                                if (list != null) {
-                                    Repo.saveItems(WatchService.this, list);
+                                Repo.FetchResult r =
+                                        Repo.fetchSelected(WatchService.this, hwDue);
+                                if (r.loginExpired) {
+                                    notifyCookieExpired(WatchService.this);
+                                } else if (!r.items.isEmpty() || !Courses.selected(WatchService.this).isEmpty()) {
+                                    Repo.saveItems(WatchService.this, r.items);
                                     checkAlerts(WatchService.this);
                                     WidgetProvider.refreshAll(WatchService.this);
-                                } else {
-                                    notifyCookieExpired(WatchService.this);
                                 }
                             } catch (Exception ignored) {
                             } finally {

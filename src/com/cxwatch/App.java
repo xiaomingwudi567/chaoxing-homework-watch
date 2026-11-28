@@ -18,6 +18,13 @@ public class App extends Application {
 
     public static final String KEY_CRASH = "last_crash";
 
+    /**
+     * true  = 诊断版：主界面多一个「抓取诊断」按钮，可导出逐课日志
+     * false = 用户版：不显示诊断入口，也不产生任何诊断日志
+     * 两个版本的差异仅此一处。
+     */
+    public static final boolean DIAG = true;
+
     @Override
     public void onCreate() {
         super.onCreate();

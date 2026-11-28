@@ -39,9 +39,9 @@ public class WidgetProvider extends AppWidgetProvider {
                 try {
                     if (Repo.hasLogin(context)) {
                         CookieJar.load(Repo.cookieHeader(context));
-                        List<Repo.Item> list = Repo.fetchAll(context);
-                        if (list != null) {
-                            Repo.saveItems(context, list);
+                        Repo.FetchResult r = Repo.fetchSelected(context, true);
+                        if (!r.loginExpired) {
+                            Repo.saveItems(context, r.items);
                             WatchService.checkAlerts(context);
                         }
                     }

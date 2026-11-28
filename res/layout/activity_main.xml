@@ -241,6 +241,18 @@
 
             <!-- 底部次要操作 -->
             <Button
+                android:id="@+id/btn_courses"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="24dp"
+                android:background="@drawable/btn_ghost_ripple"
+                android:stateListAnimator="@null"
+                android:text="管理课程"
+                android:textAllCaps="false"
+                android:textColor="@color/ink_mute"
+                android:textSize="14sp" />
+
+            <Button
                 android:id="@+id/btn_relogin"
                 android:layout_width="match_parent"
                 android:layout_height="46dp"

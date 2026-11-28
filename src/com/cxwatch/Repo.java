@@ -34,6 +34,9 @@ public class Repo {
         "Mozilla/5.0 (Linux; Android 14; 2211133C) AppleWebKit/537.36 "
         + "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 
+    public static final String SRC_ACT = "act";
+    public static final String SRC_HW = "hw";
+
     /** 作业类活动类型 */
     public static final int[] WORK_TYPES = {35, 42, 43, 45, 77};
 
@@ -47,6 +50,8 @@ public class Repo {
         public long endTs = 0;
         public boolean done = false;
         public int type = 0;
+        public String src = SRC_ACT;   // act=活动流 hw=作业模块
+        public long classId = 0;       // 所属班级，用于区分同名课程
 
         /** 从发布到截止的进度 0..100；没有开始时间时返回 -1 */
         public int progressPct() {
@@ -102,6 +107,8 @@ public class Repo {
                 it.endTs = o.optLong("endTs");
                 it.done = o.optBoolean("done");
                 it.type = o.optInt("type");
+                it.src = o.optString("src", SRC_ACT);
+                it.classId = o.optLong("cls");
                 out.add(it);
             }
         } catch (Exception ignored) {
@@ -120,6 +127,8 @@ public class Repo {
                 o.put("endTs", it.endTs);
                 o.put("done", it.done);
                 o.put("type", it.type);
+                o.put("src", it.src);
+                o.put("cls", it.classId);
                 arr.put(o);
             } catch (Exception ignored) {
             }
@@ -152,6 +161,7 @@ public class Repo {
         conn.setRequestProperty("User-Agent", UA);
         conn.setRequestProperty("Referer", "https://i.chaoxing.com/base");
         conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+        conn.setRequestProperty("Accept-Encoding", "gzip");
         if (cookieHeader != null && !cookieHeader.isEmpty())
             conn.setRequestProperty("Cookie", cookieHeader);
         if (extra != null) {
@@ -161,6 +171,9 @@ public class Repo {
         int code = conn.getResponseCode();
         CookieJar.absorb(conn);
         InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        if (is != null && "gzip".equalsIgnoreCase(conn.getContentEncoding())) {
+            is = new java.util.zip.GZIPInputStream(is);
+        }
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         if (is != null) {
             byte[] buf = new byte[8192];
@@ -214,6 +227,10 @@ public class Repo {
      * 优先级：课程数据 → 外层频道 → 登录 Cookie → 默认值。
      * 写死一个值会导致其他学校的账号拉不到作业，所以这里逐级回落。
      */
+    public static String currentFid() {
+        return pickFid(null, null, null, null);
+    }
+
     private static String pickFid(JSONObject d0, JSONObject courseWrap, JSONObject ch, JSONObject content) {
         String[] cands = {
                 field(d0, "fid"), field(courseWrap, "fid"), field(ch, "fid"), field(content, "fid"),
@@ -235,62 +252,181 @@ public class Repo {
         }
     }
 
+    // ---------- 抓取诊断 ----------
+    // 只在这些开关打开时记录，正常使用时 diagBuf 为 null，零开销、不改抓取行为。
+
+    private static final boolean PROBE_WORK = false;
+    private static StringBuilder diagBuf;
+
+    public static synchronized boolean diagActive() {
+        return diagBuf != null;
+    }
+
+    public static synchronized void diagBegin() {
+        diagBuf = new StringBuilder();
+    }
+
+    public static synchronized String diagEnd() {
+        String s = diagBuf == null ? "" : diagBuf.toString();
+        diagBuf = null;
+        return s;
+    }
+
+    public static synchronized void diag(String line) {
+        if (!App.DIAG) return;
+        if (diagBuf != null) diagBuf.append(line).append('\n');
+    }
+
+    static String head(String s) {
+        if (s == null) return "null";
+        String t = s.replaceAll("\\s+", " ").trim();
+        return t.length() <= 140 ? t : t.substring(0, 140) + "…";
+    }
+
     /** 抓所有课程的作业，返回 items；cookie 失效返回 null */
     public static List<Item> fetchAll(Context c) throws Exception {
+        return fetchAll(c, null);
+    }
+
+    /** only == null 表示抓全部课程（诊断用）；否则只抓给定 classId 的课程 */
+    public static List<Item> fetchAll(Context c, java.util.Set<Long> only) throws Exception {
         String ck = cookieHeader(c);
+        long tAll = System.currentTimeMillis();
+
         String coursesRaw = httpGet(
                 "https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json", ck, null);
-        if (!coursesRaw.trim().startsWith("{")) return null;
+        boolean coursesJson = coursesRaw.trim().startsWith("{");
+        diag("课程列表: " + coursesRaw.length() + " 字节, JSON=" + coursesJson);
+        if (!coursesJson) {
+            diag("课程列表返回非 JSON，前 140 字: " + head(coursesRaw));
+            return null;
+        }
 
         JSONObject root = new JSONObject(coursesRaw);
-        if (root.optInt("result") != 1) return null;
+        if (root.optInt("result") != 1) {
+            diag("课程列表 result=" + root.optInt("result", -1) + "（非 1 视为未登录）");
+            return null;
+        }
 
         JSONArray channels = root.optJSONArray("channelList");
-        if (channels == null) return null;
+        if (channels == null) {
+            diag("没有 channelList 字段");
+            return null;
+        }
 
         List<Item> out = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
         long now = System.currentTimeMillis() / 1000;
 
+        int nCourse = channels.length(), nOk = 0, nFail = 0, nSkip = 0;
+        int nAct = 0, nWork = 0, nType = 0, nNoEnd = 0, nDup = 0, nDone = 0;
+        java.util.Map<Integer, Integer> typeHist = new java.util.HashMap<>();
+        java.util.Map<Integer, Integer> statusHist = new java.util.HashMap<>();
+        java.util.List<String> noEndList = new java.util.ArrayList<>();
+        int probeDone = 0;
+
         for (int i = 0; i < channels.length(); i++) {
             JSONObject ch = channels.optJSONObject(i);
-            if (ch == null) continue;
+            if (ch == null) { nSkip++; diag("[" + i + "] 跳过: channel 为空"); continue; }
             JSONObject content = ch.optJSONObject("content");
-            if (content == null) continue;
+            if (content == null) { nSkip++; diag("[" + i + "] 跳过: 没有 content"); continue; }
             JSONObject courseWrap = content.optJSONObject("course");
-            if (courseWrap == null) continue;
+            if (courseWrap == null) { nSkip++; diag("[" + i + "] 跳过: 没有 course"); continue; }
             JSONArray datas = courseWrap.optJSONArray("data");
-            if (datas == null || datas.length() == 0) continue;
+            if (datas == null || datas.length() == 0) { nSkip++; diag("[" + i + "] 跳过: data 为空"); continue; }
             JSONObject d0 = datas.optJSONObject(0);
-            if (d0 == null) continue;
+            if (d0 == null) { nSkip++; diag("[" + i + "] 跳过: data[0] 为空"); continue; }
 
             String courseName = d0.optString("name", "");
-            // 学校/单位 id 不能写死：不同同学的 fid 不同，写死会让别人抓不到作业
             String fid = pickFid(d0, courseWrap, ch, content);
             long courseId = d0.optLong("id", 0);
             long classId = ch.optLong("key", 0);
-            if (courseId == 0 || classId == 0) continue;
+            if (only != null && !only.contains(classId)) {
+                nSkip++;
+                continue;
+            }
+            if (courseId == 0 || classId == 0) {
+                nSkip++;
+                diag("[" + i + "] 跳过: " + courseName + " (cid=" + courseId + " cls=" + classId + " 缺 id)");
+                continue;
+            }
+            if (datas.length() > 1) {
+                diag("[" + i + "] 注意: " + courseName + " 的 data 有 " + datas.length()
+                        + " 条，只用了第 1 条");
+            }
 
             String u = "https://mobilelearn.chaoxing.com/v2/apis/active/student/activelist"
                     + "?fid=" + fid + "&classId=" + classId + "&courseId=" + courseId;
-            String raw;
+
+            long t0 = System.currentTimeMillis();
+            String raw = null;
+            String err = null;
             try {
                 raw = httpGet(u, ck, null);
             } catch (Exception e) {
+                err = e.getClass().getSimpleName()
+                        + (e.getMessage() == null ? "" : (": " + e.getMessage()));
+            }
+            long dt = System.currentTimeMillis() - t0;
+
+            if (err != null) {
+                nFail++;
+                diag("[" + i + "] 活动流 失败 " + dt + "ms  " + courseName
+                        + "  cls=" + classId + " cid=" + courseId + " fid=" + fid
+                        + "  原因=" + err);
                 continue;
             }
-            if (!raw.trim().startsWith("{")) continue;
-            JSONObject j = new JSONObject(raw);
+            if (!raw.trim().startsWith("{")) {
+                nFail++;
+                diag("[" + i + "] 活动流 非JSON " + dt + "ms  " + courseName
+                        + "  cls=" + classId + " cid=" + courseId
+                        + "  前 140 字: " + head(raw));
+                continue;
+            }
+
+            JSONObject j;
+            try {
+                j = new JSONObject(raw);
+            } catch (Exception e) {
+                nFail++;
+                diag("[" + i + "] JSON 解析失败 " + courseName + "  " + head(raw));
+                continue;
+            }
             JSONObject data = j.optJSONObject("data");
-            if (data == null) continue;
+            if (data == null) {
+                nFail++;
+                diag("[" + i + "] 无 data 字段 " + courseName + "  " + head(raw));
+                continue;
+            }
             JSONArray al = data.optJSONArray("activeList");
-            if (al == null) continue;
+            if (al == null) {
+                nFail++;
+                diag("[" + i + "] 无 activeList 字段 " + courseName + "  " + head(raw));
+                continue;
+            }
+
+            nOk++;
+            int cAct = al.length(), cWork = 0, cType = 0, cNoEnd = 0, cDup = 0, cDone = 0, cKeep = 0;
+            java.util.List<String> filtered = new java.util.ArrayList<>();
 
             for (int k = 0; k < al.length(); k++) {
                 JSONObject a = al.optJSONObject(k);
                 if (a == null) continue;
                 int type = a.optInt("activeType", -1);
-                if (!isWorkType(type)) continue;
+                Integer th = typeHist.get(type);
+                typeHist.put(type, th == null ? 1 : th + 1);
+                if (!isWorkType(type)) {
+                    cType++;
+                    if (filtered.size() < 8) {
+                        filtered.add("type=" + type + " " + a.optString("nameOne", "?")
+                                + "(status=" + a.optInt("status", -1) + ")");
+                    }
+                    continue;
+                }
+                cWork++;
+                int stVal = a.optInt("status", -1);
+                Integer sh = statusHist.get(stVal);
+                statusHist.put(stVal, sh == null ? 1 : sh + 1);
 
                 long endTs = 0;
                 Object endRaw = a.opt("endTime");
@@ -305,6 +441,14 @@ public class Repo {
                             endTs = v > 100000000000L ? v / 1000 : v;
                         } catch (Exception ignored) {
                         }
+                    }
+                }
+                if (endTs == 0) {
+                    cNoEnd++;
+                    if (noEndList.size() < 12) {
+                        noEndList.add(courseName + " | " + a.optString("nameOne", "")
+                                + " | type=" + type + " | endTime原值=" + String.valueOf(a.opt("endTime"))
+                                + " | status=" + stVal);
                     }
                 }
 
@@ -324,6 +468,7 @@ public class Repo {
                 }
 
                 Item it = new Item();
+                it.classId = classId;
                 it.course = courseName;
                 it.startTs = startTs;
                 it.name = a.optString("nameOne", "");
@@ -332,10 +477,36 @@ public class Repo {
                 it.done = a.optInt("status", 0) == 2;
 
                 String key = it.key();
-                if (seen.contains(key)) continue;
+                if (seen.contains(key)) {
+                    cDup++;
+                    continue;
+                }
                 seen.add(key);
                 out.add(it);
+                cKeep++;
+                if (it.done) cDone++;
             }
+
+            nAct += cAct;
+            nWork += cWork;
+            nType += cType;
+            nNoEnd += cNoEnd;
+            nDup += cDup;
+            nDone += cDone;
+
+            // 接口探测默认关闭：需要时把 PROBE_WORK 改成 true 再构建
+            if (false) {
+                probeDone++;
+                probeWork(courseName, classId, courseId, ck);
+            }
+            if (!filtered.isEmpty()) {
+                diag("       被过滤: " + String.join(" / ", filtered));
+            }
+            diag("[" + i + "] 活动流 OK " + dt + "ms  " + courseName
+                    + "  cls=" + classId + " cid=" + courseId + " fid=" + fid
+                    + " | 活动 " + cAct + " 条: 作业类 " + cWork + " 入列 " + cKeep
+                    + " 已完成 " + cDone + " 类型不符 " + cType
+                    + " 无截止 " + cNoEnd + " 重复 " + cDup);
         }
 
         Collections.sort(out, new Comparator<Item>() {
@@ -343,7 +514,226 @@ public class Repo {
                 return Long.compare(a.endTs, b.endTs);
             }
         });
+
+        StringBuilder hist = new StringBuilder();
+        for (java.util.Map.Entry<Integer, Integer> e : typeHist.entrySet()) {
+            hist.append(" 类型").append(e.getKey()).append("×").append(e.getValue());
+        }
+        diag("活动类型分布（全部）:" + hist);
+        StringBuilder wl = new StringBuilder();
+        for (int t : WORK_TYPES) {
+            Integer v = typeHist.get(t);
+            wl.append(" ").append(t).append("=").append(v == null ? 0 : v);
+        }
+        diag("白名单命中:" + wl + "（白名单 = " + java.util.Arrays.toString(WORK_TYPES) + "）");
+        StringBuilder sh2 = new StringBuilder();
+        for (java.util.Map.Entry<Integer, Integer> e : statusHist.entrySet()) {
+            sh2.append(" status").append(e.getKey()).append("×").append(e.getValue());
+        }
+        diag("作业类活动的 status 分布:" + sh2 + "（App 把 status=2 视为已完成）");
+        if (!noEndList.isEmpty()) {
+            diag("没有截止时间的作业类活动（会被当作无截止丢弃）:");
+            for (String line : noEndList) diag("   " + line);
+        }
+
+        diag("合计: 课程 " + nCourse + " 门（成功 " + nOk + " / 失败 " + nFail + " / 跳过 " + nSkip
+                + "），活动 " + nAct + " 条，作业类 " + nWork + "，入列 " + out.size()
+                + "，已完成 " + nDone + "，类型不符 " + nType + "，无截止 " + nNoEnd
+                + "，重复 " + nDup + "，总用时 " + (System.currentTimeMillis() - tAll) + "ms");
         return out;
+    }
+
+    /**
+     * 诊断用：当某门课在"活动流"里一条作业都没有时，试着问"作业模块"接口，
+     * 看作业是不是根本没走 active 流。只记录，不入数据。
+     */
+    // ---- 作业模块（"任务"下的"作业/考试"子目录）探测 ----
+    private static java.util.Map<Long, String> cpiByClass;
+    private static boolean cpiTried;
+
+    private static String hidden(String html, String id) {
+        try {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("id=\"" + id + "\"[^>]*value=\"([^\"]*)\"")
+                    .matcher(html);
+            if (m.find()) return m.group(1);
+            m = java.util.regex.Pattern.compile("value=\"([^\"]*)\"[^>]*id=\"" + id + "\"")
+                    .matcher(html);
+            if (m.find()) return m.group(1);
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private static void ensureCpi(String ck) {
+        if (cpiTried) return;
+        cpiTried = true;
+        cpiByClass = new java.util.HashMap<>();
+        try {
+            String fid = pickFid(null, null, null, null);
+            String url = "https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata"
+                    + "?courseType=1&courseFid=" + fid + "&courseTeacherid=0&courseOrderBy=0";
+            String html = httpGet(url, ck, null);
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("stucoursemiddle\\?courseid=(\\d+)&clazzid=(\\d+)&cpi=(\\d+)")
+                    .matcher(html);
+            int n = 0;
+            while (m.find()) {
+                cpiByClass.put(Long.parseLong(m.group(2)), m.group(3));
+                n++;
+            }
+            diag("  课程列表页: " + html.length() + " 字节，解析到 " + n + " 门课（带 cpi）");
+        } catch (Exception e) {
+            diag("  课程列表页失败: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private static void probeWork(String courseName, long classId, long courseId, String ck) {
+        ensureCpi(ck);
+        String cpi = cpiByClass == null ? null : cpiByClass.get(classId);
+        if (cpi == null) {
+            diag("  作业模块 " + courseName + ": 无 cpi（cls=" + classId + "）");
+            return;
+        }
+        String mid = "https://mooc1.chaoxing.com/visit/stucoursemiddle?courseid=" + courseId
+                + "&clazzid=" + classId + "&cpi=" + cpi + "&ismooc2=1&v=2";
+        String html;
+        try {
+            html = httpGet(mid, ck, null);
+        } catch (Exception e) {
+            diag("  作业模块 " + courseName + ": 中间页失败 " + e.getClass().getSimpleName());
+            return;
+        }
+        if (html.contains("passport2.chaoxing.com/login") || html.contains("用户登录")) {
+            diag("  作业模块 " + courseName + ": 中间页被跳登录（" + html.length() + " 字节）");
+            return;
+        }
+        String workEnc = hidden(html, "workEnc");
+        String openc = hidden(html, "openc");
+        String enc = hidden(html, "enc");
+        diag("  作业模块 " + courseName + ": 中间页 " + html.length() + " 字节 workEnc="
+                + (workEnc.isEmpty() ? "无" : "有") + " openc=" + (openc.isEmpty() ? "无" : "有"));
+        if (workEnc.isEmpty()) return;
+
+        String wl = "https://mooc1.chaoxing.com/mooc2/work/list?courseId=" + courseId
+                + "&classId=" + classId + "&cpi=" + cpi + "&ut=s&openc=" + openc
+                + "&enc=" + workEnc + "&t=" + System.currentTimeMillis()
+                + "&stuenc=" + enc + "&isdisplaytable=2";
+        String list;
+        try {
+            list = httpGet(wl, ck, null);
+        } catch (Exception e) {
+            diag("  作业模块 " + courseName + ": 列表失败 " + e.getClass().getSimpleName());
+            return;
+        }
+        if (list.contains("没有此页面访问权限")) {
+            diag("  作业模块 " + courseName + ": 签名校验失败（动态 enc）");
+            return;
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "<li onclick=\"goTask\\(this\\);\" data=\"([^\"]+)\"[\\s\\S]*?"
+                        + "<p class=\"overHidden2 fl\">([^<]+)</p>[\\s\\S]*?"
+                        + "<p class=\"status fl\">([^<]*)</p>").matcher(list);
+        int n = 0;
+        StringBuilder sb = new StringBuilder();
+        while (m.find()) {
+            n++;
+            if (n <= 6) sb.append(" | ").append(m.group(2).trim())
+                    .append("[").append(m.group(3).trim()).append("]");
+        }
+        diag("  作业模块 " + courseName + ": 列表 " + list.length() + " 字节，作业 " + n + " 条" + sb);
+        int li = list.indexOf("<li onclick=\"goTask");
+        if (li >= 0) {
+            String snip = list.substring(li, Math.min(list.length(), li + 900))
+                    .replaceAll("\\s+", " ");
+            diag("  样例HTML: " + snip);
+        }
+    }
+
+    // ---------- 按勾选课程抓取（活动流 + 作业模块） ----------
+
+    public static class FetchResult {
+        public List<Item> items = new ArrayList<>();
+        public List<String> errors = new ArrayList<>();   // 每门课失败原因
+        public int hwOk, hwFail, hwSkipped, actCount;
+        public boolean loginExpired;
+    }
+
+    /**
+     * 抓勾选的课程。
+     * withHomework=false 时沿用上次已抓到的作业模块条目（作业模块另有频率）。
+     */
+    public static FetchResult fetchSelected(Context c, boolean withHomework) throws Exception {
+        FetchResult r = new FetchResult();
+        List<Courses.Course> sel = Courses.selected(c);
+        if (sel.isEmpty()) return r;                       // 没勾课 → 什么都不抓
+
+        java.util.Set<Long> ids = new java.util.HashSet<>();
+        for (Courses.Course co : sel) ids.add(co.classId);
+
+        List<Item> act = fetchAll(c, ids);
+        if (act == null) {
+            r.loginExpired = true;
+            return r;
+        }
+        for (Item it : act) {
+            it.src = SRC_ACT;
+            r.items.add(it);
+        }
+        r.actCount = act.size();
+
+        if (!withHomework) {
+            for (Item old : items(c)) {
+                if (SRC_HW.equals(old.src)) r.items.add(old);
+            }
+            r.hwSkipped = sel.size();
+        } else {
+            for (Courses.Course co : sel) {
+                try {
+                    List<Item> hw = Courses.fetchHomework(c, co);
+                    r.hwOk++;
+                    r.items.addAll(hw);
+                } catch (Exception e) {
+                    r.hwFail++;
+                    String msg = e.getMessage();
+                    r.errors.add(co.name + "：" + e.getClass().getSimpleName()
+                            + (msg == null || msg.isEmpty() ? "" : " " + msg));
+                }
+            }
+        }
+
+        r.items = dedupe(r.items);
+        Collections.sort(r.items, new Comparator<Item>() {
+            public int compare(Item a, Item b) {
+                return Long.compare(a.endTs, b.endTs);
+            }
+        });
+        return r;
+    }
+
+    /**
+     * 合并去重：
+     *  1) 同一门课的同名作业若作业模块也抓到了，以作业模块为准；
+     *  2) 其余按「班级 + 名称 + 截止时间」去重。
+     */
+    private static List<Item> dedupe(List<Item> in) {
+        java.util.Set<String> hwNames = new java.util.HashSet<>();
+        for (Item it : in) {
+            if (SRC_HW.equals(it.src)) hwNames.add(it.classId + "|" + it.name);
+        }
+        Map<String, Item> byKey = new java.util.LinkedHashMap<>();
+        int dropped = 0;
+        for (Item it : in) {
+            String nameKey = it.classId + "|" + it.name;
+            if (SRC_ACT.equals(it.src) && hwNames.contains(nameKey)) {
+                dropped++;
+                continue;
+            }
+            String k = nameKey + "|" + it.endTs;
+            if (!byKey.containsKey(k)) byKey.put(k, it);
+        }
+        if (dropped > 0) diag("去重: 活动流中有 " + dropped + " 条与作业模块重复，以作业模块为准");
+        return new ArrayList<>(byKey.values());
     }
 
     static boolean isWorkType(int t) {
