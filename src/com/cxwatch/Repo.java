@@ -780,9 +780,16 @@ public class Repo {
         return Math.max(1, (int) Math.round(h * 60)) + "m";
     }
 
-    /** 落在哪一档；不在任何档返回 -1 */
+    /**
+     * 落在哪一档；不在任何档返回 -1。
+     *
+     * LADDER 是降序（168, 72, 48, …），要取「最后一个满足 leftH <= th 的档位」，
+     * 也就是最紧的那一档。以前这里直接 return 第一个匹配，导致任何 ≤7 天的作业
+     * 都被判成 7 天档，72h/48h/24h… 全部不会触发（只提醒一次就哑了）。
+     */
     public static double levelOf(double leftH) {
-        for (double th : LADDER) if (leftH <= th) return th;
-        return -1;
+        double best = -1;
+        for (double th : LADDER) if (leftH <= th) best = th;
+        return best;
     }
 }

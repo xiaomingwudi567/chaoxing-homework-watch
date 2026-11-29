@@ -251,6 +251,15 @@ public class MainActivity extends Activity {
                         }
                     }
                     sum.append("未交且未过期 ").append(pending).append(" 门\n");
+                    for (Repo.Item it : Repo.pending(this)) {
+                        double lv = Repo.levelOf(it.leftHours());
+                        JSONObject fd = Repo.fired(this);
+                        sum.append("  [档位] ").append(it.name)
+                           .append(" 剩 ").append(String.format(java.util.Locale.US, "%.2f", it.leftHours()))
+                           .append("h 档=").append(lv)
+                           .append(" 已记=").append(fd.optJSONArray(it.key()))
+                           .append("\n");
+                    }
                 } catch (Throwable t) {
                     crash = "抓取抛异常: " + t;
                 }
