@@ -205,7 +205,8 @@ public class WatchService extends Service {
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setAutoCancel(true)
                 .setContentIntent(pi);
-        if (left <= 2) b.setDefaults(Notification.DEFAULT_ALL);
+        // 24 小时及以内都响铃 + 振动（含 12h / 2h 等更紧的档位）
+        if (left <= 24) b.setDefaults(Notification.DEFAULT_ALL);
 
         NotificationManager nm = (NotificationManager) c.getSystemService(NOTIFICATION_SERVICE);
         nm.notify(2000 + (int) (it.endTs % 1000), b.build());

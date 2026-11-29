@@ -287,7 +287,16 @@ public class MainActivity extends Activity {
                 urgent.type = 35;
                 urgent.src = Repo.SRC_ACT;
                 WatchService.fireAlert(this, urgent);
-                if (fb != null) fb.banner("已试发日常 + 紧急两档提醒", false);
+
+                Repo.Item mid = new Repo.Item();
+                mid.course = "测试课程（非真实作业）";
+                mid.name = "12/24 小时档测试 · 剩 20 小时";
+                mid.endTs = System.currentTimeMillis() / 1000 + 20 * 3600;
+                mid.classId = 999998;
+                mid.type = 35;
+                mid.src = Repo.SRC_ACT;
+                WatchService.fireAlert(this, mid);
+                if (fb != null) fb.banner("已试发日常 + 紧急 + 20 小时三档提醒", false);
                 showDiagDialog(log, path);
             });
         }).start();
