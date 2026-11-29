@@ -274,6 +274,11 @@ public class MainActivity extends Activity {
             final String path = writeDiagFile(log);
             ui.post(() -> {
                 if (fb != null) fb.success(statusLine);
+                // 顺带试发一条提醒：用来确认通知权限/渠道是否正常
+                if (!Repo.pending(this).isEmpty()) {
+                    WatchService.fireAlert(this, Repo.pending(this).get(0));
+                    if (fb != null) fb.banner("已试发一条提醒，去通知栏看一眼", false);
+                }
                 showDiagDialog(log, path);
             });
         }).start();
