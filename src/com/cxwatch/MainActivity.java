@@ -277,8 +277,17 @@ public class MainActivity extends Activity {
                 // 顺带试发一条提醒：用来确认通知权限/渠道是否正常
                 if (!Repo.pending(this).isEmpty()) {
                     WatchService.fireAlert(this, Repo.pending(this).get(0));
-                    if (fb != null) fb.banner("已试发一条提醒，去通知栏看一眼", false);
                 }
+                // 再发一条"紧急档"样例（剩 1 小时）：用来验证响铃 + 振动
+                Repo.Item urgent = new Repo.Item();
+                urgent.course = "测试课程（非真实作业）";
+                urgent.name = "紧急提醒测试 · 剩 1 小时";
+                urgent.endTs = System.currentTimeMillis() / 1000 + 3600;
+                urgent.classId = 999999;
+                urgent.type = 35;
+                urgent.src = Repo.SRC_ACT;
+                WatchService.fireAlert(this, urgent);
+                if (fb != null) fb.banner("已试发日常 + 紧急两档提醒", false);
                 showDiagDialog(log, path);
             });
         }).start();
