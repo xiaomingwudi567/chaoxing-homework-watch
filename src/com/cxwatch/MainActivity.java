@@ -274,29 +274,6 @@ public class MainActivity extends Activity {
             final String path = writeDiagFile(log);
             ui.post(() -> {
                 if (fb != null) fb.success(statusLine);
-                // 顺带试发一条提醒：用来确认通知权限/渠道是否正常
-                if (!Repo.pending(this).isEmpty()) {
-                    WatchService.fireAlert(this, Repo.pending(this).get(0));
-                }
-                // 再发一条"紧急档"样例（剩 1 小时）：用来验证响铃 + 振动
-                Repo.Item urgent = new Repo.Item();
-                urgent.course = "测试课程（非真实作业）";
-                urgent.name = "紧急提醒测试 · 剩 1 小时";
-                urgent.endTs = System.currentTimeMillis() / 1000 + 3600;
-                urgent.classId = 999999;
-                urgent.type = 35;
-                urgent.src = Repo.SRC_ACT;
-                WatchService.fireAlert(this, urgent);
-
-                Repo.Item mid = new Repo.Item();
-                mid.course = "测试课程（非真实作业）";
-                mid.name = "12/24 小时档测试 · 剩 20 小时";
-                mid.endTs = System.currentTimeMillis() / 1000 + 20 * 3600;
-                mid.classId = 999998;
-                mid.type = 35;
-                mid.src = Repo.SRC_ACT;
-                WatchService.fireAlert(this, mid);
-                if (fb != null) fb.banner("已试发日常 + 紧急 + 20 小时三档提醒", false);
                 showDiagDialog(log, path);
             });
         }).start();
